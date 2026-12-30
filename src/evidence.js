@@ -1,5 +1,6 @@
 import * as cheerio from 'cheerio';
 import sharp from 'sharp';
+import postcss from 'postcss';
 import { fetchPublic, InputError, publicUrl } from './public-fetch.js';
 
 const htmlTypes = ['text/html', 'application/xhtml+xml'];
@@ -25,12 +26,116 @@ function imageSource($img) {
     .find(src => src && !/^(?:data:|blob:|#)/i.test(src));
 }
 
-export function inspectPage(bytes, url, contentType = '') {
+const featureDetail = value => {
+  const detail = label(clean(value).replace(/\s+(?:learn more|read more|了解更多)[.!。]?$/i, ''), 25, 156);
+  return /(?:^|\s)(?:cookies?|latest blog|subscribe to|terms of use|privacy policy)(?:\s|$)/i.test(detail) ? '' : detail;
+};
+const paragraphText = element => element.clone().find('br').replaceWith('\n').end().text();
+
+function listFeatures($, root, source) {
+  const paragraphs = root.find('p').slice(0, 100).toArray().flatMap(node => {
+    const text = paragraphText($(node));
+    const detail = featureDetail(text);
+    return detail ? [{ node, text, detail }] : [];
+  });
+  return root.find('ul > li, ol > li').slice(0, 80).toArray().flatMap(node => {
+    const item = $(node);
+    if (item.find('a, button, ul, ol').length || item.closest('[role=menu], [role=tablist]').length) return [];
+    const title = item.children('h2,h3,h4,strong,b').first();
+    const paragraph = item.children('p').first();
+    const pair = /^(.{5,82}?)[：:]\s*(.+)$/u.exec(clean(item.text()));
+    const name = clean(title.text() || pair?.[1] || (paragraph.length ? item.clone().find('p').remove().end().text() : item.text()));
+    let heading = label(name, 5, 82);
+    if (boilerplate.test(name) || (!heading && !/^\p{Script=Han}{4}$/u.test(name))) return [];
+    const own = featureDetail(paragraph.length ? paragraphText(paragraph) : pair?.[2]);
+    if (own && heading) return [{ heading, detail: own, source, node }];
+    if (paragraph.length || pair || name.length > 48) return [];
+    // A compact label is only evidence when independent body copy explains it.
+    const matches = paragraphs.filter(entry => entry.detail !== name && (/[\p{Script=Han}]/u.test(name)
+      ? entry.detail.includes(name)
+      : new RegExp(`(?:^|[^\\p{L}\\p{N}])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:$|[^\\p{L}\\p{N}])`, 'iu').test(entry.detail)));
+    if (matches.length !== 1) return [];
+    const [match] = matches;
+    heading ||= label(match.text.split(/[\n。！？；!?;]+/u).find(clause => clause.includes(name)), 5, 82);
+    return heading ? [{ heading, detail: match.detail, source, node: match.node }] : [];
+  });
+}
+
+const visualMarker = /(?:^|[\W_])(?:image|screenshot|preview|mockup|illustration|product-shot|demo)(?:$|[\W_])/i;
+const decorative = /(?:^|[\W_])(?:sprite|mask|slogan|decoration|decor)(?:$|[\W_])/i;
+const simpleSelector = selector => {
+  const parts = selector.split(/\s*>\s*|\s+/);
+  return parts.length <= 5 && parts.every(part => /^(?:[a-z][\w-]*(?:[.#][\w-]+)*|(?:[.#][\w-]+)+)$/i.test(part));
+};
+
+function backgroundAssets($, root, features, sheets) {
+  const targets = new Map();
+  for (const node of root.find('[class], [id], [role=img], [style]').slice(0, 1200).toArray()) {
+    const marker = `${node.attribs.class || ''} ${node.attribs.id || ''}`;
+    const element = $(node);
+    if (targets.size >= 100 || rejectedImage.test(marker) || decorative.test(marker) ||
+        (node.attribs.role !== 'img' && (!visualMarker.test(marker) || clean(element.text()) || element.find('img').length))) continue;
+    const explicit = label(node.attribs['aria-label'] || node.attribs.title, 3, 125);
+    let alt = explicit && features.some(feature => topicMatcher(feature, '')(explicit)) ? explicit : '';
+    for (let region = node.parent, depth = 0; !explicit && !alt && region && region !== root[0] && depth < 4; region = region.parent, depth++) {
+      const related = new Map(features.filter(feature => region === feature.node || $.contains(region, feature.node))
+        .map(feature => [canonical(feature.heading), feature]));
+      if (related.size > 1) break;
+      if (related.size === 1) alt = related.values().next().value.heading;
+    }
+    if (alt) targets.set(node, { alt, urls: new Set() });
+  }
+  if (!targets.size) return [];
+  const eligible = $([...targets.keys()]);
+  function add(node, declaration, base) {
+    if (!/^background(?:-image)?$/i.test(declaration.prop)) return;
+    const references = [...declaration.value.matchAll(/\burl\(\s*(?:"([^"\\\r\n]+)"|'([^'\\\r\n]+)'|([^\s"'()\\]+))\s*\)/gi)];
+    if (references.length !== 1 || /(?:gradient\(|image-set\()/i.test(declaration.value)) return;
+    const image = getUrl(references[0][1] || references[0][2] || references[0][3], base);
+    if (image && !rejectedImage.test(image.pathname) && !decorative.test(image.pathname)) targets.get(node).urls.add(image.href);
+  }
+  for (const { css, url } of sheets) {
+    let parsed;
+    try { parsed = postcss.parse(css); } catch { continue; }
+    for (const rule of parsed.nodes.slice(0, 1600)) {
+      if (rule.type !== 'rule' || rule.selector.length > 300 || !rule.nodes.some(node => node.type === 'decl' && /^background(?:-image)?$/i.test(node.prop) && /\burl\(/i.test(node.value))) continue;
+      for (const selector of rule.selectors.slice(0, 12)) {
+        if (selector.length > 140 || !simpleSelector(selector)) continue;
+        for (const node of eligible.filter(selector).toArray()) {
+          for (const declaration of rule.nodes) if (declaration.type === 'decl') add(node, declaration, url);
+        }
+      }
+    }
+  }
+  for (const node of targets.keys()) {
+    const style = node.attribs.style;
+    if (!style || style.length > 1024 || /[{}]/.test(style)) continue;
+    let inline;
+    try { inline = postcss.parse(`x{${style}}`).first; } catch { continue; }
+    for (const declaration of inline.nodes) if (declaration.type === 'decl') add(node, declaration, sheets[0].url);
+  }
+  return [...targets.values()].flatMap(({ alt, urls }) => {
+    if (urls.size !== 1) return [];
+    const [href] = urls;
+    const image = new URL(href);
+    return [{ href, alt, signature: image.origin + image.pathname, score: 10, onPage: true, background: true }];
+  });
+}
+
+export function inspectPage(bytes, url, contentType = '', sheets = []) {
   const $ = cheerio.loadBuffer(bytes, { encoding: { transportLayerEncodingLabel: /charset\s*=\s*([\w-]+)/i.exec(contentType)?.[1] } });
   const meta = name => $( `meta[property="${name}"], meta[name="${name}"]`).first().attr('content');
   const title = clean($('title').first().text());
-  const product = label(meta('og:site_name'), 2, 46) || label(title.split(/\s(?:[|–—·]|-)\s/)[0], 2, 46) || url.hostname.replace(/^www\./, '').split('.')[0];
+  const titleParts = title.split(/\s(?:[|–—·]|-)\s/);
+  const suffix = titleParts.length > 1 && label(titleParts.at(-1), 2, 24);
+  const product = label(meta('og:site_name'), 2, 46) || (suffix && titleParts[0].includes(suffix) ? suffix : '') || label(titleParts[0], 2, 46) || url.hostname.replace(/^www\./, '').split('.')[0];
   const theme = /^#[\da-f]{6}$/i.test(meta('theme-color') || '') ? meta('theme-color') : null;
+  const css = $('style:not([media]), style[media=all], style[media=screen]').slice(0, 8).map((_, style) => $(style).text()).get().join('\n');
+  const stylesheets = $('link[rel~=stylesheet]:not([disabled])').slice(0, 12).toArray().flatMap(link => {
+    if (link.attribs.media && !/^(?:all|screen)$/i.test(link.attribs.media)) return [];
+    const sheet = getUrl(link.attribs.href, url);
+    return sheet ? [sheet.href] : [];
+  });
   $('script, style, template, noscript, [hidden], [aria-hidden=true], dialog').remove();
   const more = $('a[href]').toArray().slice(0, 160).map(el => ({ url: getUrl(el.attribs.href, url), text: clean($(el).text()) }))
     .find(entry => entry.url && entry.url.origin === url.origin && entry.url.pathname !== url.pathname &&
@@ -51,10 +156,10 @@ export function inspectPage(bytes, url, contentType = '') {
       const container = element.parent();
       if (container.find('h2,h3').length === 1) body = container.find('p').first().text();
     }
-    const detail = label(clean(body).replace(/\s+(?:learn more|read more|了解更多)[.!。]?$/i, ''), 25, 156);
-    if (!detail || /(?:^|\s)(?:cookies?|latest blog|subscribe to|terms of use|privacy policy)(?:\s|$)/i.test(detail)) return [];
-    return [{ heading, detail, source: url.origin + url.pathname }];
+    const detail = featureDetail(body);
+    return detail ? [{ heading, detail, source: url.origin + url.pathname, node: el }] : [];
   });
+  features.push(...listFeatures($, root, url.origin + url.pathname));
   const assets = root.find('img').toArray().slice(0, 60).flatMap((el, index) => {
     const alt = label($(el).attr('alt'), 3, 125);
     const source = imageSource($(el));
@@ -69,6 +174,7 @@ export function inspectPage(bytes, url, contentType = '') {
   if (meta('og:image') && og && !rejectedImage.test(og.pathname)) {
     assets.push({ href: og.href, alt: label(meta('og:image:alt'), 3, 125), signature: og.origin + og.pathname, score: 2, onPage: false });
   }
+  if (features.length) assets.push(...backgroundAssets($, root, features, [{ css: css.slice(0, 300_000), url }, ...sheets]));
   const lang = clean($('html').attr('lang')).split('-')[0].toLowerCase();
   const links = root.find('a[href]').toArray().slice(0, 50);
   const actions = links.flatMap(el => {
@@ -77,7 +183,7 @@ export function inspectPage(bytes, url, contentType = '') {
     return href?.origin === url.origin && /^(?:try\b|start\b|get started\b|download\b|explore\b|view demo\b|request (?:a )?demo|开始|试用|下载|免费体验|查看演示)/i.test(text)
       ? [{ text, path: href.pathname }] : [];
   });
-  return { product, headline, intro, features, assets, more, lang, actions, theme };
+  return { product, headline, intro, features: features.map(({ heading, detail, source }) => ({ heading, detail, source })), assets, more, lang, actions, theme, stylesheets };
 }
 
 const canonical = value => value.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
@@ -185,6 +291,22 @@ export function selectStory(page, images) {
     action: closingAction(page, supports), music, theme: page.theme, caption, images: images.filter(image => supports(image.alt || '')) };
 }
 
+async function inspectWithStyles(response, fetchPage) {
+  const { bytes, url, contentType } = response;
+  const page = inspectPage(bytes, url, contentType);
+  const [lead] = rankProductEvidence(page).productEvidence;
+  if (!lead || !page.stylesheets.length) return page;
+  const supports = topicMatcher(lead.feature, page.product);
+  if (page.assets.some(image => image.onPage && supports(image.alt))) return page;
+  const sheets = await Promise.all([...new Set(page.stylesheets)].slice(0, 3).map(async href => {
+    try {
+      const sheet = await fetchPage(href, { maxBytes: 300_000, types: ['text/css'], timeout: 4000 });
+      return { css: sheet.bytes.toString('utf8'), url: sheet.url };
+    } catch { return null; }
+  }));
+  return sheets.some(Boolean) ? inspectPage(bytes, url, contentType, sheets.filter(Boolean)) : page;
+}
+
 export async function collectSite(input, fetchPage = fetchPublic) {
   const first = publicUrl(input);
   first.search = '';
@@ -197,25 +319,27 @@ export async function collectSite(input, fetchPage = fetchPublic) {
     }
     throw new InputError('The product page could not be fetched as supported public HTML.', 'site_unavailable');
   }
-  const page = inspectPage(pageResponse.bytes, pageResponse.url, pageResponse.contentType);
+  const page = await inspectWithStyles(pageResponse, fetchPage);
   page.source = pageResponse.url.origin + pageResponse.url.pathname;
   if ((page.features.length < 2 || page.assets.filter(image => image.onPage).length < 2) && page.more) {
     try {
       const extra = await fetchPage(page.more.href, { maxBytes: 1_500_000, types: htmlTypes, timeout: 6000 });
       if (extra.url.origin === pageResponse.url.origin) {
-        const detail = inspectPage(extra.bytes, extra.url, extra.contentType);
+        const detail = await inspectWithStyles(extra, fetchPage);
         page.features.push(...detail.features);
         page.assets.push(...detail.assets);
       }
     } catch { /* The original page may already carry sufficient evidence. */ }
   }
   const { productEvidence } = rankProductEvidence(page);
-  if (!page.assets.length || !page.headline || !page.intro || !productEvidence.length) throw insufficientError();
+  if (!page.headline || !page.intro || !productEvidence.length) throw insufficientError();
   const supports = topicMatcher(productEvidence[0].feature, page.product);
+  const assets = page.assets.filter(image => !image.background || supports(image.alt));
+  if (!assets.length) throw insufficientError();
   const images = [];
   let unavailable = false;
   const unique = new Set();
-  const candidates = page.assets.sort((a, b) => b.score - a.score).slice(0, 8)
+  const candidates = assets.sort((a, b) => b.score - a.score).slice(0, 8)
     .sort((a, b) => Number(supports(b.alt)) - Number(supports(a.alt)));
   for (const candidate of candidates) {
     if (unique.has(candidate.signature)) continue;

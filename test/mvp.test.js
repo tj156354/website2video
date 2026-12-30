@@ -120,6 +120,78 @@ test('common editing actions do not link features that operate on different thin
   assert.deepEqual(story.images.map(({ alt }) => alt), ['Arrange voice tracks']);
 });
 
+test('recognizes described list items and independent prose, but does not turn slogans into features', () => {
+  const page = inspect(`<title>声轨</title><main><h1>适合创作者的在线音频编辑器</h1>
+    <p>在共享工程中录制语音和环境音，随时回放并对比不同版本。</p>
+    <ul><li><strong>隔离左右声道</strong><p>把左右声道拆成独立轨道，方便分别调整不同来源的录音。</p></li>
+      <li><i></i>音量对齐</li><li>简单高效</li><li>精确</li><li><a href="/">查看更多功能</a></li></ul>
+    <p>可对多个录音片段做音量对齐<br>让不同设备采集的声音响度保持一致。</p></main>`);
+  assert.deepEqual(page.features.map(feature => feature.heading), ['隔离左右声道', '可对多个录音片段做音量对齐']);
+  assert.match(page.features[1].detail, /保持一致/);
+});
+
+test('extracts inline and embedded CSS only from corroborated product visuals', () => {
+  const page = inspect(`<title>Wave Lab</title><style>
+    .tracker li > .screen-preview { background: url('/wave-preview.png') center / cover }
+    .tracker li > .product-slogan-image { background-image: url('/marketing.png') }
+    .missing .screen-preview { background-image: url('/missing.png') }
+    .screen-preview::before { background-image: url('/pseudo.png') }
+  </style><main><h1>Measure recordings</h1>
+    <p>Analyze each audio recording and keep detailed waveform measurements.</p>
+    <ul class="tracker"><li><strong>Compare waveform peaks</strong>
+      <p>Compare waveform peaks across recordings to find clipped input levels.</p>
+      <div class="screen-preview"></div><div class="product-slogan-image"></div>
+      <div role="img" aria-label="Compare waveform peaks" style="background-image: url('/inline-preview.png')"></div>
+      <div role="img" aria-label="Annual company party" style="background-image: url('/party.png')"></div>
+    </li></ul><div role="img" aria-label="Unrelated chart" style="background-image: url('/chart.png')"></div></main>`);
+  assert.deepEqual(page.assets.map(asset => new URL(asset.href).pathname).sort(), ['/inline-preview.png', '/wave-preview.png']);
+  assert.ok(page.assets.every(asset => asset.onPage && asset.alt === 'Compare waveform peaks'));
+});
+
+test('fetches CSS through the bounded public fetcher and keeps the same decoded bitmap gate', async () => {
+  const cssUrl = new URL('https://cdn.example.com/styles/product.css');
+  const html = Buffer.from(`<title>Wave Lab</title><link rel="stylesheet" href="${cssUrl}"><main>
+    <h1>Measure your recordings</h1><p>Analyze each audio recording and keep detailed waveform measurements.</p>
+    <ul><li><strong>Compare waveform peaks</strong><p>Compare waveform peaks across recordings to find clipped input levels.</p>
+    <div class="screen-preview"></div></li></ul></main>`);
+  const stylesheet = Buffer.from(`@import url("https://ignored.example.com/never.css");
+    .screen-preview { background-image: url('../img/wave.png') }
+    .screen-preview::after { background-image: url('http://127.0.0.1/ignored.png') }`);
+  async function run(size) {
+    const calls = [];
+    const story = collectSite(host.href, async (href, options) => {
+      calls.push(href);
+      if (href === host.href) return { bytes: html, url: host, contentType: 'text/html;charset=utf-8' };
+      if (href === cssUrl.href) {
+        assert.deepEqual(options, { maxBytes: 300_000, types: ['text/css'], timeout: 4000 });
+        return { bytes: stylesheet, url: cssUrl };
+      }
+      assert.equal(href, 'https://cdn.example.com/img/wave.png');
+      const bytes = await sharp({ create: { width: size, height: size, channels: 3, background: '#002266' } }).png().toBuffer();
+      return { bytes, url: new URL(href) };
+    });
+    if (size === 499) await assert.rejects(story, { code: 'insufficient_evidence' });
+    else assert.equal((await story).images[0].alt, 'Compare waveform peaks');
+    assert.deepEqual(calls, [host.href, cssUrl.href, 'https://cdn.example.com/img/wave.png']);
+  }
+  await run(499);
+  await run(600);
+});
+
+test('does not use an unrelated background to pass a missing visual requirement', async () => {
+  const html = Buffer.from(`<title>Wave Lab</title><main>
+    <h1>Measure recordings</h1><p>Analyze each audio recording and keep detailed waveform measurements.</p>
+    <ul><li><strong>Compare waveform peaks</strong><p>Compare waveform peaks across recordings to find clipped input levels.</p></li>
+      <li><strong>Share feedback</strong><p>Share feedback with teammates in a separate project log.</p><div class="screen-preview" style="background: url('/log.png')"></div></li></ul>
+    </main>`);
+  const calls = [];
+  await assert.rejects(collectSite(host.href, async href => {
+    calls.push(href);
+    return { bytes: html, url: host, contentType: 'text/html;charset=utf-8' };
+  }), { code: 'insufficient_evidence' });
+  assert.deepEqual(calls, [host.href]);
+});
+
 test('classifies page timeout, asset retrieval failure and insufficient evidence without weakening the raster gate', async () => {
   const input = host.href;
   const html = Buffer.from(capturePage.replace('<h1>Capture your screen</h1>', '<h1>Screen and audio capture</h1>'));
