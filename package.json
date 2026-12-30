@@ -1,0 +1,17 @@
+{
+  "name": "website2video",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "cheerio": "^1.1.2",
+    "express": "^5.1.0",
+    "ipaddr.js": "^2.2.0",
+    "sharp": "^0.34.5"
+  }
+}

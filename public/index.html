@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Launch Cut — Website to launch video</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header class="topbar"><div class="shell topbar-inner"><a class="wordmark" href="/" aria-label="Launch Cut home"><span class="mark" aria-hidden="true"></span> Launch Cut</a><span class="top-label">Video studio</span></div></header>
+  <main class="shell">
+    <section class="intro" aria-labelledby="title">
+      <p class="eyebrow">WEBSITE TO VIDEO</p>
+      <h1 id="title">Give your product a launch video.</h1>
+      <p class="lede">Start with a public product page. Get a short launch film with music, a matching cover, and a ready-to-post caption.</p>
+    </section>
+    <section class="panel input-panel" aria-label="Generate a launch video">
+      <form id="generator">
+        <label for="url">Public product page URL</label>
+        <div class="form-line"><input id="url" name="url" type="url" placeholder="https://your-product.example" required autocomplete="url" inputmode="url" aria-describedby="input-note" maxlength="2048"><button id="submit" type="submit">Generate video <span aria-hidden="true">↗</span></button></div>
+        <p class="hint" id="input-note">Use a page that describes the product and shows it in use. No sign-in pages.</p>
+      </form>
+    </section>
+    <section class="panel work" aria-labelledby="work-title">
+      <div class="work-heading"><div><h2 id="work-title">Your launch cut</h2><p id="work-context">24 seconds · 1080p · Music included</p></div><span id="stage-tag" class="tag">Waiting for URL</span></div>
+      <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+      <div class="viewer">
+        <div id="placeholder" class="placeholder">
+          <div class="film-icon" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+          <p id="preview-title">Your preview will appear here</p>
+          <p id="preview-desc">Submit a product page to get started.</p>
+        </div>
+        <video id="preview" controls playsinline preload="metadata" aria-label="Generated launch video" hidden></video>
+      </div>
+      <div class="delivery" id="delivery" hidden>
+        <a id="download-video" class="download" download>Download video <span>MP4</span></a>
+        <a id="download-poster" class="download" download>Download cover <span>PNG</span></a>
+        <a id="download-caption" class="download" download>Download caption <span>TXT</span></a>
+      </div>
+      <p class="expiry hint" id="expiry" hidden>Results are available for up to 48 hours. Download a copy to keep them.</p>
+    </section>
+  </main>
+  <footer class="shell footer">Launch Cut <span>Public product pages only</span></footer>
+</body>
+</html>

@@ -1,0 +1,25 @@
+services:
+  app:
+    build: .
+    init: true
+    restart: unless-stopped
+    ports:
+      - '127.0.0.1:${W2V_PORT:-8787}:8080'
+    environment:
+      W2V_PASSWORD: ${W2V_PASSWORD:?Set a reviewer password in the deployment environment}
+      W2V_RENDER_THREADS: ${W2V_RENDER_THREADS:-2}
+    volumes:
+      - results:/app/out
+    cpus: ${W2V_CPUS:-1.5}
+    mem_limit: ${W2V_MEMORY:-768m}
+    pids_limit: 96
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,noexec,nosuid
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 20s
+volumes:
+  results:
