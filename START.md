@@ -7,8 +7,7 @@
 在 ZIP 所在目录运行（使用一个空目录，避免覆盖已有源码）：
 
 ```powershell
-New-Item -ItemType Directory website2video-zip-verify
-tar -xf .\website2video-source.zip -C .\website2video-zip-verify
+Expand-Archive -LiteralPath .\website2video-source.zip -DestinationPath .\website2video-zip-verify
 Set-Location .\website2video-zip-verify
 npm ci
 npm test
